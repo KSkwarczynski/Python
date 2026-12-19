@@ -2,14 +2,21 @@
 """
 Plot number of MaCh3-related PhD theses per year.
 
+The thesis list is downloaded automatically from the MaCh3 GitHub Wiki
+("Theses using MaCh3" section), so nothing needs to be pasted in by hand:
+
+    https://github.com/mach3-software/MaCh3/wiki/14.-MaCh3-in-the-Field
+
 Usage:
     python mach3_theses_per_year.py
 """
 
+import html
 import re
-from collections import Counter
 import subprocess
 import sys
+from collections import Counter
+from urllib.request import Request, urlopen
 
 # Attempt to import matplotlib, install if not found
 try:
@@ -71,55 +78,155 @@ mpl.rcParams.update({
 
 
 # ----------------------------------------------------------------------
-# Paste / maintain the thesis list here (one entry per line)
+# MaCh3 Wiki
 # ----------------------------------------------------------------------
 
-data = """
-Naseem Khan, Prototyping of and sensitivity studies for a gaseous argon near detector for the deep underground neutrino experiment, (2026)
-Marcelo Ismerio Moreira Leite de Oliveira, Atmospheric Neutrino Analyses in the Deep Underground Neutrino Experiment, (2025)
-Mo Jia, Upgrading the Joint Neutrino Oscillation Analysis of T2K and Super-Kamiokande Experiments via Surfing in a High-dimensional Detector Uncertainty Space, (2025)
-Michael Reh, Analysis of Detector Systematic Uncertainties Using Atmospheric Neutrinos in a Novel Markov Chain Monte Carlo Framework for T2K Data Runs 1-11, (2025)
-Liban Warsame, First Bayesian neutrino oscillation analysis of DUNE, (2025)
-Tailin Zhu, Measurement of neutrino oscillation parameters at T2K using new neutral current pion samples and probing future sensitivities with Hyper-Kamiokande, (2025)
-Menai Lamers James, Development of a boosted decision tree antineutrino photon near detector sample for T2K, and design of the Hyper-Kamiokande outer detector and DAQ, (2025)
-Andres Lopez Moreno, Reparametrisations of the leptonic mixing matrix for neutrino oscillation analysis in the T2K experiment, (2025)
-Henry Wallace, Analysis of Neutrino Oscillations at Current and Future Accelerator Neutrino Experiments, (2025)
-Ewan Miller, Constraining the Flux and Cross Section Uncertainties for the T2K Experiment Using ND280 Data, (2025)
-Thomas Holvey, New measurements of neutrino oscillation parameters and development of novel interaction uncertainties at current and future long-baseline experiments, (2024)
-Yashwanth S Prabhu, Expanded νe CC1π+ sample selection and improved systematic treatments for neutrino oscillation parameter determination with T2K data, (2024)
-Alex Carter, Constraining systematic uncertainties using T2K Near Detector with X and Y FGD2 scintillator layers information in Markov chain Monte Carlo framework, (2024)
-Dan Martin, Neutrino oscillation analysis using T2K data with additional single ring NCπ⁰ samples (2024)
-Junjie Jiang, First Bayesian Results of a Joint Neutrino Oscillation Analysis between T2K Beam Neutrinos and Super-Kamiokande Atmospheric Neutrinos, (2024)
-Nauman Akhlaq, Developing the T2K Neutrino Oscillation Analysis by Using Pion Samples at the Near Detector, (2023)
-Evan Arthur Gerald Goodman, Combining T2K With Other Experiments to Better Constrain Oscillation Parameters, (2023)
-Kamil Skwarczynski, Constraining neutrino cross-section and flux models using T2K Near Detector with proton information in Markov chain Monte Carlo framework, (2023)
-Charles Naseby, Understanding the impact of an expanded neutral current pion production model on long-baseline oscillation analyses at T2K, (2023)
-Ed Atkin, Neutrino Oscillation Analysis at the T2K experiment including studies of new uncertainties on interactions involving additional final state hadrons, (2023)
-Dan Barrow, The sensitivity to oscillation parameters from a simultaneous beam and atmospheric neutrino analysis that combines the T2K and SK experiments, (2022)
-Artur Sztuc, Standard and non-standard neutrino-antineutrino oscillation analyses and event reconstruction studies using Markov chain Monte Carlo methods at T2K, (2021)
-Kevin Wood, Measurement of Neutrino Oscillation Parameters with T2K Data Corresponding to 3.6 × 10^21 Protons on Target Using a Bayesian Framework, (2021)
-Will Parker, Constraining Systematic Uncertainties at T2K using Near Detector Data, (2020)
-Tomoyo Yoshida, A study of single charged-pion production events at Super-Kamiokande induced by charged-current interaction of T2K-beam muon neutrinos, (2020)
-Clarence Wret, Minimising Systematic Uncertainties in the T2K Experiment Using Near-Detector and External Data, (2019)
-Xiaoyue Li, A Joint Analysis of T2K Beam Neutrino and Super-Kamiokande Sub-GeV Atmospheric Neutrino Data, (2018)
-Leïla Haegel, Measurement Of Neutrino Oscillation Parameters Using Neutrino And Antineutrino Data Of The T2K Experiment, (2018)
-Elder Pinzon, Measurement of Pion-Carbon Cross Sections at DUET and Measurement of Neutrino Oscillation Parameters at the T2K Experiment, (2018)
-Kirsty Duffy, Measurement of the neutrino oscillation parameters sin2θ23, ∆m232, sin2θ13, and δCP in neutrino and antineutrino oscillation at T2K, (2016)
-Patrick de Perio, Joint Three-Flavour Oscillation Analysis of Numu Disappearance and Nue Appearance in the T2K Neutrino Beam, (2014)
-Richard Calland, A 3 flavour joint near and far detector neutrino oscillation analysis at T2K, (2014)
-Casey Bojechko, Simultaneous Analysis of Near and Far Detector Samples of the T2K Experiment to Measure Muon Neutrino Disappearance, (2013)
-"""
+# The human-readable wiki page. The raw Markdown source lives at the
+# same path on raw.githubusercontent.com, which is easier to parse.
+WIKI_PAGE_URL = "https://github.com/mach3-software/MaCh3/wiki/14.-MaCh3-in-the-Field"
+WIKI_RAW_URL = (
+    "https://raw.githubusercontent.com/wiki/"
+    "mach3-software/MaCh3/14.-MaCh3-in-the-Field.md"
+)
+
+SECTION_START = r"^#{1,3}\s*Theses using MaCh3\b.*$"
+SECTION_END = r"^#{1,2}\s+\S"          # next top-level heading
+
+HEADERS = {"User-Agent": "Mozilla/5.0 (MaCh3 thesis plotter)"}
+
+
+def download(url):
+    request = Request(url, headers=HEADERS)
+    with urlopen(request, timeout=20) as response:
+        return response.read().decode("utf-8")
+
+
+def html_to_markdown_like(page):
+    """Very small HTML -> Markdown-ish converter (headings and list items only)."""
+    # Only keep the wiki body if we can find it
+    body = re.search(r'<div[^>]*id="wiki-body"[^>]*>(.*?)</div>\s*</div>', page, re.S)
+    if body:
+        page = body.group(1)
+
+    page = re.sub(r"<h([1-6])[^>]*>", lambda m: "\n" + "#" * int(m.group(1)) + " ", page)
+    page = re.sub(r"</h[1-6]>", "\n", page)
+    page = re.sub(r"<li[^>]*>", "\n* ", page)
+    page = re.sub(r"</li>", "\n", page)
+    page = re.sub(r"<[^>]+>", "", page)
+    return html.unescape(page)
+
+
+def get_wiki_text():
+    """Get the wiki page as Markdown-like text (raw source preferred)."""
+    print("Downloading MaCh3 thesis list from the wiki...")
+    print(WIKI_PAGE_URL)
+
+    try:
+        return download(WIKI_RAW_URL)
+    except Exception as exc:
+        print(f"  Raw Markdown download failed ({exc}); trying the HTML page instead.")
+
+    return html_to_markdown_like(download(WIKI_PAGE_URL))
+
+
+def clean_entry(entry):
+    """Strip Markdown formatting from a bullet entry."""
+    # [text](url) -> text
+    entry = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", entry)
+    entry = entry.replace("**", "").replace("*", "")
+    return entry.strip()
+
+
+def fetch_theses():
+    """
+    Returns a list of dicts: {"author", "title", "year", "raw"}.
+
+    Thesis entries look like:
+        - Author Name, [Thesis title](link), (**2025**)
+    """
+    text = get_wiki_text()
+
+    start = re.search(SECTION_START, text, re.MULTILINE)
+    if not start:
+        raise RuntimeError(
+            "Could not find the 'Theses using MaCh3' section. "
+            "The structure of the MaCh3 Wiki may have changed."
+        )
+
+    rest = text[start.end():]
+    end = re.search(SECTION_END, rest, re.MULTILINE)
+    section = rest[:end.start()] if end else rest
+
+    # Collect bullet entries. A long entry can be wrapped over several
+    # lines in the Markdown source, so lines that follow a bullet are
+    # joined onto it until a blank line or the next bullet.
+    raw_entries = []
+    current = None
+
+    for line in section.splitlines():
+        line = line.strip()
+
+        # Bullet points: "- ", "* " or "+ "
+        bullet = re.match(r"^[-*+]\s+(.*)$", line)
+
+        if bullet:
+            if current is not None:
+                raw_entries.append(current)
+            current = bullet.group(1)
+        elif line and current is not None and not line.startswith("!"):
+            current += " " + line          # wrapped continuation line
+        else:
+            if current is not None:
+                raw_entries.append(current)
+            current = None
+
+    if current is not None:
+        raw_entries.append(current)
+
+    theses = []
+
+    for raw_entry in raw_entries:
+        entry = clean_entry(raw_entry)
+
+        # The year is written as (2025) after cleaning; take the last one
+        years = re.findall(r"\((\d{4})\)", entry)
+        if not years:
+            continue
+        year = int(years[-1])
+
+        # "Author, Title, (year)"
+        body = re.sub(r"[,\s]*\(\d{4}\)\s*$", "", entry)
+        author, _, title = body.partition(", ")
+
+        theses.append({
+            "author": author.strip(),
+            "title": title.strip(),
+            "year": year,
+            "raw": entry,
+        })
+
+    if not theses:
+        raise RuntimeError(
+            "No theses were found. The structure of the MaCh3 Wiki may have changed."
+        )
+
+    return theses
 
 
 # ----------------------------------------------------------------------
-# Extract years
+# Download and count
 # ----------------------------------------------------------------------
 
-years = re.findall(r"\((\d{4})\)", data)
-years = list(map(int, years))
+theses = fetch_theses()
 
-# Count theses per year
-counts = Counter(years)
+print()
+print(f"Found {len(theses)} theses.")
+print("-" * 80)
+for t in theses:
+    print(f"{t['year']}: {t['author']} - {t['title']}")
+print("-" * 80)
+
+counts = Counter(t["year"] for t in theses)
 
 # Build continuous year range
 min_year = min(counts)
@@ -206,14 +313,17 @@ plt.tight_layout()
 # Save to PNG
 # ----------------------------------------------------------------------
 
+output_file = "mach3_theses_per_year.png"
+
 plt.savefig(
-    "mach3_theses_per_year.png",
+    output_file,
     dpi=300,
     bbox_inches="tight",
     facecolor="white",
 )
 
-print("Plot saved as mach3_theses_per_year.png")
+print()
+print(f"Plot saved as {output_file}")
 
 
 # ----------------------------------------------------------------------
