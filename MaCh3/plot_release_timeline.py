@@ -7,13 +7,21 @@ Major release  : X.0.0
 Minor release  : X.Y.0 (Y>0)
 Patch release  : X.Y.Z (Z>0)
 
+The release table is downloaded automatically from the MaCh3 GitHub Wiki
+("Release Notes" / History page), so nothing needs to be typed in by hand:
+
+    https://github.com/mach3-software/MaCh3/wiki/0.1.-History
+
 Output:
     mach3_release_timeline.png
 """
 
+import html
+import re
 import sys
 import subprocess
 from datetime import datetime
+from urllib.request import Request, urlopen
 
 # ----------------------------------------------------------------------
 # Matplotlib
@@ -78,62 +86,120 @@ mpl.rcParams.update({
 
 
 # ----------------------------------------------------------------------
-# 🔧 Fill this table as needed
-# Unknown dates can simply be omitted
+# MaCh3 Wiki
 # ----------------------------------------------------------------------
 
-data = [
-    # ("v0.0.0", "10-06-2022"),
-    # ("v0.0.2", "10-08-2022"),
-    # ("v0.0.4", "27-06-2023"),
+WIKI_PAGE_URL = "https://github.com/mach3-software/MaCh3/wiki/0.1.-History"
+WIKI_RAW_URL = (
+    "https://raw.githubusercontent.com/wiki/"
+    "mach3-software/MaCh3/0.1.-History.md"
+)
 
-    ("v1.0.0", "09-04-2024"),
-    ("v1.1.0", "03-09-2024"),
-    ("v1.1.1", "09-09-2024"),
-    ("v1.1.2", "11-09-2024"),
-    ("v1.1.3", "12-09-2024"),
-    ("v1.1.4", "14-09-2024"),
-    ("v1.1.5", "19-09-2024"),
-    ("v1.1.6", "20-09-2024"),
-    ("v1.1.7", "06-10-2024"),
-    ("v1.1.8", "07-10-2024"),
-    ("v1.2.0", "20-11-2024"),
-    ("v1.3.1", "21-12-2024"),
-    ("v1.3.2", "10-01-2025"),
-    ("v1.3.3", "13-01-2025"),
-    ("v1.3.4", "22-01-2025"),
-    ("v1.3.5", "24-01-2025"),
-    ("v1.3.6", "07-02-2025"),
-    ("v1.4.0", "10-02-2025"),
-    ("v1.4.1", "12-02-2025"),
-    ("v1.4.2", "19-02-2025"),
-    ("v1.4.3", "20-02-2025"),
-    ("v1.4.4", "21-02-2025"),
-    ("v1.4.5", "24-02-2025"),
-    ("v1.4.6", "24-02-2025"),
-    ("v1.4.7", "27-02-2025"),
-    ("v1.4.8", "07-03-2025"),
-    ("v1.5.0", "01-05-2025"),
-    ("v2.0.0", "14-05-2025"),
-    ("v2.1.0", "05-06-2025"),
-    ("v2.2.0", "26-06-2025"),
-    ("v2.2.1", "14-07-2025"),
-    ("v2.2.2", "06-08-2025"),
-    ("v2.2.3", "14-10-2025"),
-    ("v2.3.0", "13-11-2025"),
-    ("v2.3.1", "12-12-2025"),
-    ("v2.3.2", "16-01-2026"),
-    ("v2.4.0", "04-02-2026"),
-    ("v2.4.1", "13-02-2026"),
-    ("v2.4.2", "19-03-2026"),
-    ("v2.5.0", "13-04-2026"),
-    ("v2.5.1", "14-05-2026"),
-    ("v2.6.0", "13-07-2026"),
-    ("v2.6.1", "12-08-2026"),
-    ("v2.7.0", "14-09-2026"),
-    ("v2.7.1", "21-09-2026"),
-    ("v2.8.0", "21-12-2026"),
-]
+# The wiki also lists the very early pre-1.0 tags (v0.0.0, v0.0.2, v0.0.4).
+# They were left out of the original plot; set to True to include them.
+INCLUDE_PRE_1_0 = False
+
+HEADERS = {"User-Agent": "Mozilla/5.0 (MaCh3 release timeline plotter)"}
+
+
+def download(url):
+    request = Request(url, headers=HEADERS)
+    with urlopen(request, timeout=20) as response:
+        return response.read().decode("utf-8")
+
+
+def html_table_to_markdown(page):
+    """Turn the rows of an HTML table into '| a | b | c |' lines."""
+    lines = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S):
+        cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)
+        cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in cells]
+        cells = [" ".join(c.split()) for c in cells]
+        if cells:
+            lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def get_wiki_text():
+    """Get the wiki page as Markdown-table text (raw source preferred)."""
+    print("Downloading MaCh3 release table from the wiki...")
+    print(WIKI_PAGE_URL)
+
+    try:
+        return download(WIKI_RAW_URL)
+    except Exception as exc:
+        print(f"  Raw Markdown download failed ({exc}); trying the HTML page instead.")
+
+    return html_table_to_markdown(download(WIKI_PAGE_URL))
+
+
+def fetch_releases():
+    """
+    Parse the release table.
+
+    Rows look like:
+        | [v2.8.0](https://.../tag/v2.8.0) | * Major: ... <br> * Minor: ... | 21-12-2026 |
+
+    Only the first cell (version) and the last cell (date) are used, since
+    the feature descriptions can contain other version numbers.
+    Planned releases with placeholder dates (XX-XX-2027) are skipped.
+
+    Returns a list of (tag, "dd-mm-YYYY") tuples.
+    """
+    text = get_wiki_text()
+
+    releases = []
+    skipped = []
+
+    for line in text.splitlines():
+        line = line.strip()
+
+        if not line.startswith("|"):
+            continue
+
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 3:
+            continue
+
+        # First cell: version, possibly wrapped in a Markdown link
+        first = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cells[0])
+        first = first.replace("*", "").strip()
+
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", first):
+            continue
+
+        # Last cell: release date
+        date = cells[-1].strip()
+
+        if not re.fullmatch(r"\d{2}-\d{2}-\d{4}", date):
+            skipped.append((first, date))      # e.g. planned: XX-XX-2027
+            continue
+
+        releases.append((first, date))
+
+    if skipped:
+        print("Skipped releases without a concrete date: "
+              + ", ".join(tag for tag, _ in skipped))
+
+    if not releases:
+        raise RuntimeError(
+            "No releases were found. "
+            "The structure of the MaCh3 Wiki may have changed."
+        )
+
+    return releases
+
+
+# ----------------------------------------------------------------------
+# Download release table
+# ----------------------------------------------------------------------
+
+data = fetch_releases()
+
+if not INCLUDE_PRE_1_0:
+    data = [(tag, date) for tag, date in data if not tag.startswith("v0.")]
+
+print(f"Found {len(data)} releases.")
 
 
 # ----------------------------------------------------------------------
@@ -174,10 +240,13 @@ marker_map = {
 # 📅 Convert + sort by date
 # ----------------------------------------------------------------------
 
-parsed = [
-    (tag, datetime.strptime(date, "%d-%m-%Y"))
-    for tag, date in data
-]
+parsed = []
+
+for tag, date in data:
+    try:
+        parsed.append((tag, datetime.strptime(date, "%d-%m-%Y")))
+    except ValueError:
+        print(f"Warning: could not parse date '{date}' for {tag}; skipping.")
 
 parsed.sort(key=lambda x: x[1])
 
